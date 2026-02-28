@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Water Molecules Simulation</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #071422;
+      --panel: rgba(10, 22, 35, 0.78);
+      --border: rgba(156, 191, 218, 0.3);
+      --text: #d4e7f7;
+      --muted: #9db6c9;
+      --accent: #67c3ff;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+
+    #sim {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: radial-gradient(circle at 20% 10%, #10263b, #071422 55%);
+    }
+
+    .panel {
+      position: fixed;
+      z-index: 10;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel);
+      backdrop-filter: blur(2px);
+      box-shadow: 0 8px 18px rgba(0, 0, 0, 0.25);
+      width: min(320px, calc(100vw - 20px));
+    }
+
+    #controls { top: 10px; left: 10px; }
+    #stats { top: 10px; right: 10px; width: 190px; }
+
+    .title {
+      margin: 0 0 10px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      color: var(--accent);
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      margin-bottom: 8px;
+      align-items: center;
+    }
+
+    .row label { color: var(--muted); }
+    .value { min-width: 48px; text-align: right; }
+
+    input[type="range"] {
+      width: 100%;
+      margin: 2px 0 10px;
+      accent-color: var(--accent);
+    }
+
+    .buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    button {
+      border: 1px solid var(--border);
+      background: rgba(19, 40, 62, 0.85);
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    button:hover { border-color: rgba(156, 191, 218, 0.55); }
+
+    .stats-line { margin: 6px 0; color: var(--muted); }
+
+    @media (max-width: 780px) {
+      #stats {
+        top: auto;
+        bottom: 10px;
+        right: 10px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="sim"></canvas>
+
+  <section id="controls" class="panel">
+    <h2 class="title">Water Molecules</h2>
+
+    <div class="row">
+      <label for="count">Molecules</label>
+      <span id="countValue" class="value">120</span>
+    </div>
+    <input id="count" type="range" min="40" max="220" step="1" value="120">
+
+    <div class="row">
+      <label for="temp">Temperature</label>
+      <span id="tempValue" class="value">1.00</span>
+    </div>
+    <input id="temp" type="range" min="0.4" max="2.0" step="0.01" value="1.00">
+
+    <div class="row">
+      <label for="attract">Attraction</label>
+      <span id="attractValue" class="value">0.35</span>
+    </div>
+    <input id="attract" type="range" min="0" max="1" step="0.01" value="0.35">
+
+    <div class="buttons">
+      <button id="pauseBtn" type="button">Pause</button>
+      <button id="resetBtn" type="button">Reset</button>
+      <button id="randomBtn" type="button">Randomize</button>
+    </div>
+  </section>
+
+  <section id="stats" class="panel">
+    <h2 class="title">Stats</h2>
+    <div class="stats-line">FPS: <span id="fps">0</span></div>
+    <div class="stats-line">Count: <span id="liveCount">0</span></div>
+    <div class="stats-line">Avg speed: <span id="avgSpeed">0.00</span></div>
+  </section>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById("sim");
+      const ctx = canvas.getContext("2d");
+
+      const ui = {
+        count: document.getElementById("count"),
+        temp: document.getElementById("temp"),
+        attract: document.getElementById("attract"),
+        countValue: document.getElementById("countValue"),
+        tempValue: document.getElementById("tempValue"),
+        attractValue: document.getElementById("attractValue"),
+        pauseBtn: document.getElementById("pauseBtn"),
+        resetBtn: document.getElementById("resetBtn"),
+        randomBtn: document.getElementById("randomBtn"),
+        fps: document.getElementById("fps"),
+        liveCount: document.getElementById("liveCount"),
+        avgSpeed: document.getElementById("avgSpeed")
+      };
+
+      const config = {
+        radius: 7,
+        minSpawnGap: 1.2,
+        restitution: 0.98,
+        speedCap: 220,
+        baseAttractRadius: 42,
+        trailAlpha: 0.19
+      };
+
+      let molecules = [];
+      let running = true;
+      let animationId = null;
+      let lastTime = 0;
+      let fpsAccumulator = 0;
+      let fpsFrames = 0;
+      let fpsDisplay = 0;
+      let viewportW = 1;
+      let viewportH = 1;
+
+      function rand(min, max) {
+        return min + Math.random() * (max - min);
+      }
+
+      function updateLabels() {
+        ui.countValue.textContent = ui.count.value;
+        ui.tempValue.textContent = Number(ui.temp.value).toFixed(2);
+        ui.attractValue.textContent = Number(ui.attract.value).toFixed(2);
+      }
+
+      function resizeCanvas() {
+        const dpr = Math.max(1, window.devicePixelRatio || 1);
+        viewportW = Math.max(1, window.innerWidth);
+        viewportH = Math.max(1, window.innerHeight);
+        canvas.width = Math.floor(viewportW * dpr);
+        canvas.height = Math.floor(viewportH * dpr);
+        canvas.style.width = viewportW + "px";
+        canvas.style.height = viewportH + "px";
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        for (let i = 0; i < molecules.length; i += 1) {
+          const m = molecules[i];
+          m.x = Math.min(Math.max(m.r, m.x), viewportW - m.r);
+          m.y = Math.min(Math.max(m.r, m.y), viewportH - m.r);
+        }
+      }
+
+      function createMolecule(x, y, speedScale) {
+        const angle = rand(0, Math.PI * 2);
+        const speed = rand(30, 80) * speedScale;
+        return {
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          r: config.radius,
+          mass: 1,
+          angle: rand(0, Math.PI * 2),
+          spin: rand(-1.2, 1.2)
+        };
+      }
+
+      function createMolecules(count) {
+        const out = [];
+        const r = config.radius;
+        const gap = r * config.minSpawnGap;
+        const speedScale = Number(ui.temp.value);
+        const maxAttempts = count * 60;
+        let attempts = 0;
+
+        while (out.length < count && attempts < maxAttempts) {
+          attempts += 1;
+          const x = rand(r, viewportW - r);
+          const y = rand(r, viewportH - r);
+
+          let overlap = false;
+          for (let i = 0; i < out.length; i += 1) {
+            const dx = out[i].x - x;
+            const dy = out[i].y - y;
+            if ((dx * dx + dy * dy) < (gap * gap)) {
+              overlap = true;
+              break;
+            }
+          }
+
+          if (!overlap) {
+            out.push(createMolecule(x, y, speedScale));
+          }
+        }
+
+        while (out.length < count) {
+          out.push(createMolecule(rand(r, viewportW - r), rand(r, viewportH - r), speedScale));
+        }
+
+        return out;
+      }
+
+      function resetSimulation() {
+        molecules = createMolecules(Number(ui.count.value));
+      }
+
+      function randomizeVelocities() {
+        const temperature = Number(ui.temp.value);
+        for (let i = 0; i < molecules.length; i += 1) {
+          const a = rand(0, Math.PI * 2);
+          const speed = rand(30, 80) * temperature;
+          molecules[i].vx = Math.cos(a) * speed;
+          molecules[i].vy = Math.sin(a) * speed;
+          molecules[i].spin = rand(-1.2, 1.2);
+        }
+      }
+
+      function applyAttraction(dt, strength) {
+        const radius = config.baseAttractRadius;
+        const radiusSq = radius * radius;
+        for (let i = 0; i < molecules.length; i += 1) {
+          const a = molecules[i];
+          for (let j = i + 1; j < molecules.length; j += 1) {
+            const b = molecules[j];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 === 0 || d2 > radiusSq) {
+              continue;
+            }
+            const d = Math.sqrt(d2);
+            const nx = dx / d;
+            const ny = dy / d;
+            const falloff = 1 - (d / radius);
+            const force = strength * falloff * 40;
+            const impulse = force * dt;
+            a.vx += nx * impulse;
+            a.vy += ny * impulse;
+            b.vx -= nx * impulse;
+            b.vy -= ny * impulse;
+          }
+        }
+      }
+
+      function resolveCollisions() {
+        for (let i = 0; i < molecules.length; i += 1) {
+          const a = molecules[i];
+          for (let j = i + 1; j < molecules.length; j += 1) {
+            const b = molecules[j];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const distSq = dx * dx + dy * dy;
+            const minDist = a.r + b.r;
+
+            if (distSq === 0 || distSq >= minDist * minDist) {
+              continue;
+            }
+
+            const dist = Math.sqrt(distSq);
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = minDist - dist;
+            const correction = overlap * 0.5;
+
+            a.x -= nx * correction;
+            a.y -= ny * correction;
+            b.x += nx * correction;
+            b.y += ny * correction;
+
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const relVelAlongNormal = rvx * nx + rvy * ny;
+            if (relVelAlongNormal > 0) {
+              continue;
+            }
+
+            const e = config.restitution;
+            const jImpulse = -(1 + e) * relVelAlongNormal / (1 / a.mass + 1 / b.mass);
+            const ix = jImpulse * nx;
+            const iy = jImpulse * ny;
+
+            a.vx -= ix / a.mass;
+            a.vy -= iy / a.mass;
+            b.vx += ix / b.mass;
+            b.vy += iy / b.mass;
+          }
+        }
+      }
+
+      function applyWalls(m) {
+        if (m.x < m.r) {
+          m.x = m.r;
+          m.vx = Math.abs(m.vx) * config.restitution;
+        } else if (m.x > viewportW - m.r) {
+          m.x = viewportW - m.r;
+          m.vx = -Math.abs(m.vx) * config.restitution;
+        }
+
+        if (m.y < m.r) {
+          m.y = m.r;
+          m.vy = Math.abs(m.vy) * config.restitution;
+        } else if (m.y > viewportH - m.r) {
+          m.y = viewportH - m.r;
+          m.vy = -Math.abs(m.vy) * config.restitution;
+        }
+      }
+
+      function controlTemperature() {
+        const target = Number(ui.temp.value);
+        for (let i = 0; i < molecules.length; i += 1) {
+          const m = molecules[i];
+          const speed = Math.hypot(m.vx, m.vy);
+          if (speed > 0.001) {
+            const desired = Math.min(config.speedCap, 58 * target + rand(-12, 12));
+            const factor = 1 + (desired - speed) * 0.004;
+            m.vx *= factor;
+            m.vy *= factor;
+          }
+
+          const capped = Math.hypot(m.vx, m.vy);
+          if (capped > config.speedCap) {
+            const s = config.speedCap / capped;
+            m.vx *= s;
+            m.vy *= s;
+          }
+        }
+      }
+
+      function stepPhysics(dt) {
+        const clampedDt = Math.min(0.033, Math.max(0.004, dt));
+        const attraction = Number(ui.attract.value);
+
+        for (let i = 0; i < molecules.length; i += 1) {
+          const m = molecules[i];
+          m.x += m.vx * clampedDt;
+          m.y += m.vy * clampedDt;
+          m.angle += m.spin * clampedDt;
+          applyWalls(m);
+        }
+
+        applyAttraction(clampedDt, attraction);
+        resolveCollisions();
+        controlTemperature();
+      }
+
+      function drawMolecule(m) {
+        const cos = Math.cos(m.angle);
+        const sin = Math.sin(m.angle);
+        const ox = m.x;
+        const oy = m.y;
+
+        const h1x = ox + (10 * cos - 6 * sin);
+        const h1y = oy + (10 * sin + 6 * cos);
+        const h2x = ox + (10 * cos + 6 * sin);
+        const h2y = oy + (10 * sin - 6 * cos);
+
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(198, 230, 255, 0.35)";
+        ctx.lineWidth = 1.4;
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(h1x, h1y);
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(h2x, h2y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.fillStyle = "#ef5564";
+        ctx.arc(ox, oy, 6.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.fillStyle = "#d8f2ff";
+        ctx.arc(h1x, h1y, 3.3, 0, Math.PI * 2);
+        ctx.arc(h2x, h2y, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function updateStats(dt) {
+        fpsAccumulator += dt;
+        fpsFrames += 1;
+        if (fpsAccumulator >= 0.25) {
+          fpsDisplay = fpsFrames / fpsAccumulator;
+          fpsFrames = 0;
+          fpsAccumulator = 0;
+        }
+
+        let avg = 0;
+        for (let i = 0; i < molecules.length; i += 1) {
+          avg += Math.hypot(molecules[i].vx, molecules[i].vy);
+        }
+        avg = molecules.length ? avg / molecules.length : 0;
+
+        ui.fps.textContent = fpsDisplay.toFixed(1);
+        ui.liveCount.textContent = String(molecules.length);
+        ui.avgSpeed.textContent = avg.toFixed(2);
+      }
+
+      function render() {
+        ctx.fillStyle = "rgba(7, 20, 34, " + config.trailAlpha + ")";
+        ctx.fillRect(0, 0, viewportW, viewportH);
+        for (let i = 0; i < molecules.length; i += 1) {
+          drawMolecule(molecules[i]);
+        }
+      }
+
+      function tick(ts) {
+        if (!running) {
+          animationId = requestAnimationFrame(tick);
+          return;
+        }
+
+        if (!lastTime) {
+          lastTime = ts;
+        }
+
+        const dt = (ts - lastTime) / 1000;
+        lastTime = ts;
+
+        stepPhysics(dt);
+        render();
+        updateStats(dt);
+        animationId = requestAnimationFrame(tick);
+      }
+
+      function setupEvents() {
+        ui.count.addEventListener("input", function () {
+          updateLabels();
+        });
+
+        ui.temp.addEventListener("input", function () {
+          updateLabels();
+        });
+
+        ui.attract.addEventListener("input", function () {
+          updateLabels();
+        });
+
+        ui.pauseBtn.addEventListener("click", function () {
+          running = !running;
+          ui.pauseBtn.textContent = running ? "Pause" : "Resume";
+          if (running) {
+            lastTime = 0;
+          }
+        });
+
+        ui.resetBtn.addEventListener("click", function () {
+          resetSimulation();
+        });
+
+        ui.randomBtn.addEventListener("click", function () {
+          randomizeVelocities();
+        });
+
+        ui.count.addEventListener("change", function () {
+          resetSimulation();
+        });
+
+        window.addEventListener("resize", resizeCanvas);
+      }
+
+      function init() {
+        updateLabels();
+        resizeCanvas();
+        setupEvents();
+        resetSimulation();
+        render();
+
+        if (animationId === null) {
+          animationId = requestAnimationFrame(tick);
+        }
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
