@@ -124,7 +124,7 @@
       <label for="attract">Attraction</label>
       <span id="attractValue" class="value">0.35</span>
     </div>
-    <input id="attract" type="range" min="0" max="1" step="0.01" value="0.35">
+    <input id="attract" type="range" min="0" max="2.5" step="0.01" value="0.80">
 
     <div class="buttons">
       <button id="pauseBtn" type="button">Pause</button>
@@ -166,6 +166,8 @@
         restitution: 0.98,
         speedCap: 220,
         baseAttractRadius: 42,
+        attractionForceScale: 140,
+        maxAttractionImpulse: 2.4,
         trailAlpha: 0.19
       };
 
@@ -288,8 +290,9 @@
             const nx = dx / d;
             const ny = dy / d;
             const falloff = 1 - (d / radius);
-            const force = strength * falloff * 40;
-            const impulse = force * dt;
+            const nearBoost = 1 + (falloff * falloff * 3.4);
+            const force = strength * falloff * nearBoost * config.attractionForceScale;
+            const impulse = Math.min(config.maxAttractionImpulse, force * dt);
             a.vx += nx * impulse;
             a.vy += ny * impulse;
             b.vx -= nx * impulse;
